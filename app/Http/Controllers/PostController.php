@@ -531,6 +531,112 @@ class PostController extends Controller
     }
 
     /**
+     * Apply one action to several posts selected in the dashboard table.
+     *
+     * Each post goes through the same permission check as its single-post
+     * counterpart: delete and permanent delete need owner or superadmin,
+     * draft, publish and restore also allow admin. Publishing follows the
+     * editor's rule: superadmin and admin publish directly, other roles
+     * send the post to review (pending). Posts the user may not touch are
+     * skipped and counted in the response.
+     *
+     * @param  \Illuminate\Http\Request  $request
+     * @return \Illuminate\Http\JsonResponse
+     */
+    public function bulkAction(Request $request, DeletePostPermanently $deletePost): JsonResponse
+    {
+        $validated = $request->validate([
+            'action' => ['required', 'string', 'in:delete,draft,publish,restore,force-delete'],
+            'ids' => ['required', 'array', 'min:1', 'max:500'],
+            'ids.*' => ['integer', 'distinct'],
+        ]);
+
+        $action = $validated['action'];
+        $user = Auth::user();
+
+        $query = in_array($action, ['restore', 'force-delete'], true)
+            ? Article::onlyTrashed()
+            : Article::query();
+        $posts = $query->whereIn('id', $validated['ids'])->get();
+
+        $processed = 0;
+        $skipped = count($validated['ids']) - $posts->count();
+
+        try {
+            foreach ($posts as $post) {
+                $allowed = in_array($action, ['delete', 'force-delete'], true)
+                    ? $post->isOwnedOrSuperadmin($user)
+                    : $post->isOwnedOrSuperadminOrAdmin($user);
+
+                if (! $allowed) {
+                    $skipped++;
+                    continue;
+                }
+
+                $done = match ($action) {
+                    'delete' => $post->delete(),
+                    'restore' => $post->restore(),
+                    'force-delete' => $deletePost->execute($post),
+                    'draft', 'publish' => $this->applyPublishingAction($post, $action, $user->role),
+                };
+
+                $done ? $processed++ : $skipped++;
+            }
+        } catch (QueryException $e) {
+            Log::error("Database error during bulk post action '{$action}': " . $e->getMessage());
+            return response()->json([
+                'success' => false,
+                'message' => "Bulk action stopped after {$processed} post(s). Database error.",
+            ], Response::HTTP_INTERNAL_SERVER_ERROR);
+        }
+
+        $labels = [
+            'delete' => 'moved to trash',
+            'draft' => 'set to draft',
+            'publish' => in_array($user->role, ['superadmin', 'admin'], true) ? 'published' : 'submitted for review',
+            'restore' => 'restored',
+            'force-delete' => 'permanently deleted',
+        ];
+
+        $message = "{$processed} post(s) {$labels[$action]}.";
+        if ($skipped > 0) {
+            $message .= " {$skipped} skipped (not found or no permission).";
+        }
+
+        return response()->json([
+            'success' => $processed > 0,
+            'message' => $message,
+            'processed' => $processed,
+            'skipped' => $skipped,
+        ], $processed > 0 ? Response::HTTP_OK : Response::HTTP_FORBIDDEN);
+    }
+
+    /**
+     * Draft or publish one post with the same rules as the post editor
+     * (ArticleService::resolvePublishingData). Publishing leaves posts that
+     * are already published alone, so a writer's bulk publish never sends a
+     * live post back to review.
+     */
+    private function applyPublishingAction(Article $post, string $action, ?string $role): bool
+    {
+        if ($action === 'publish' && $post->status === 'published') {
+            return true;
+        }
+
+        $data = [];
+        $this->articleService->resolvePublishingData($action, $post, $role, $data);
+
+        if ($post->status === $data['status']) {
+            return true;
+        }
+
+        $post->status = $data['status'];
+        $post->published_at = $data['published_at'];
+
+        return $post->save();
+    }
+
+    /**
      * Generate a slug from a given string.
      *
      * @param  \Illuminate\Http\Request  $request

@@ -84,6 +84,7 @@ Route::prefix('dashboard')->name('admin.')->group(function () {
         Route::get('/posts', [PostController::class, 'index'])->name('posts.index');
         Route::post('/posts', [PostController::class, 'store'])->name('posts.store');
         Route::get('/posts/create', [PostController::class, 'create'])->name('posts.create');
+        Route::post('/posts/bulk-action', [PostController::class, 'bulkAction'])->name('posts.bulk-action');
         Route::get('/posts/{post:slug}/edit', [PostController::class, 'edit'])->name('posts.edit');
         Route::get('/posts/{post:slug}/preview', [PostController::class, 'preview'])->name('posts.preview');
         Route::post('/posts/{post:slug}/approve', [PostController::class, 'approve'])->name('posts.approve');
