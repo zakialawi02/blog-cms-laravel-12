@@ -38,6 +38,40 @@ it('sets the selected posts to draft and keeps the published date', function () 
         ->and($pending->fresh()->published_at)->toBeNull();
 });
 
+it('publishes with the current date when none is set and keeps an existing date', function () {
+    $admin = User::factory()->create(['role' => 'admin']);
+    $draft = Article::factory()->create(['status' => 'draft', 'published_at' => null]);
+    $scheduledAt = now()->addWeek()->startOfSecond();
+    $scheduled = Article::factory()->create(['status' => 'draft', 'published_at' => $scheduledAt]);
+    $pastAt = now()->subMonth()->startOfSecond();
+    $previouslyLive = Article::factory()->create(['status' => 'draft', 'published_at' => $pastAt]);
+
+    bulkAction($admin, 'publish', [$draft->id, $scheduled->id, $previouslyLive->id])
+        ->assertOk()
+        ->assertJson(['processed' => 3])
+        ->assertJsonFragment(['message' => '3 post(s) published.']);
+
+    expect($draft->fresh()->status)->toBe('published')
+        ->and(abs($draft->fresh()->published_at->diffInSeconds(now())))->toBeLessThan(60)
+        ->and($previouslyLive->fresh()->published_at->equalTo($pastAt))->toBeTrue()
+        ->and($scheduled->fresh()->status)->toBe('published')
+        ->and($scheduled->fresh()->published_at->equalTo($scheduledAt))->toBeTrue();
+});
+
+it('sends a writer\'s posts to review and leaves published ones live', function () {
+    $writer = User::factory()->create(['role' => 'writer']);
+    $draft = Article::factory()->create(['user_id' => $writer->id, 'status' => 'draft', 'published_at' => null]);
+    $live = Article::factory()->create(['user_id' => $writer->id, 'status' => 'published', 'published_at' => now()->subDay()]);
+
+    bulkAction($writer, 'publish', [$draft->id, $live->id])
+        ->assertOk()
+        ->assertJsonFragment(['message' => '2 post(s) submitted for review.']);
+
+    expect($draft->fresh()->status)->toBe('pending')
+        ->and($draft->fresh()->published_at)->toBeNull()
+        ->and($live->fresh()->status)->toBe('published');
+});
+
 it('skips posts a writer does not own', function () {
     $writer = User::factory()->create(['role' => 'writer']);
     $own = Article::factory()->create(['user_id' => $writer->id]);
@@ -77,5 +111,5 @@ it('rejects an unknown action', function () {
     $admin = User::factory()->create(['role' => 'superadmin']);
     $post = Article::factory()->create();
 
-    bulkAction($admin, 'publish', [$post->id])->assertUnprocessable();
+    bulkAction($admin, 'archive', [$post->id])->assertUnprocessable();
 });

@@ -535,7 +535,9 @@ class PostController extends Controller
      *
      * Each post goes through the same permission check as its single-post
      * counterpart: delete and permanent delete need owner or superadmin,
-     * draft and restore also allow admin. Posts the user may not touch are
+     * draft, publish and restore also allow admin. Publishing follows the
+     * editor's rule: superadmin and admin publish directly, other roles
+     * send the post to review (pending). Posts the user may not touch are
      * skipped and counted in the response.
      *
      * @param  \Illuminate\Http\Request  $request
@@ -544,7 +546,7 @@ class PostController extends Controller
     public function bulkAction(Request $request, DeletePostPermanently $deletePost): JsonResponse
     {
         $validated = $request->validate([
-            'action' => ['required', 'string', 'in:delete,draft,restore,force-delete'],
+            'action' => ['required', 'string', 'in:delete,draft,publish,restore,force-delete'],
             'ids' => ['required', 'array', 'min:1', 'max:500'],
             'ids.*' => ['integer', 'distinct'],
         ]);
@@ -575,7 +577,7 @@ class PostController extends Controller
                     'delete' => $post->delete(),
                     'restore' => $post->restore(),
                     'force-delete' => $deletePost->execute($post),
-                    'draft' => $this->markAsDraft($post),
+                    'draft', 'publish' => $this->applyPublishingAction($post, $action, $user->role),
                 };
 
                 $done ? $processed++ : $skipped++;
@@ -591,6 +593,7 @@ class PostController extends Controller
         $labels = [
             'delete' => 'moved to trash',
             'draft' => 'set to draft',
+            'publish' => in_array($user->role, ['superadmin', 'admin'], true) ? 'published' : 'submitted for review',
             'restore' => 'restored',
             'force-delete' => 'permanently deleted',
         ];
@@ -609,19 +612,26 @@ class PostController extends Controller
     }
 
     /**
-     * Set a post back to draft, keeping published_at of a published post
-     * the same way ArticleService::resolvePublishingData does.
+     * Draft or publish one post with the same rules as the post editor
+     * (ArticleService::resolvePublishingData). Publishing leaves posts that
+     * are already published alone, so a writer's bulk publish never sends a
+     * live post back to review.
      */
-    private function markAsDraft(Article $post): bool
+    private function applyPublishingAction(Article $post, string $action, ?string $role): bool
     {
-        if ($post->status === 'draft') {
+        if ($action === 'publish' && $post->status === 'published') {
             return true;
         }
 
-        if ($post->status !== 'published') {
-            $post->published_at = null;
+        $data = [];
+        $this->articleService->resolvePublishingData($action, $post, $role, $data);
+
+        if ($post->status === $data['status']) {
+            return true;
         }
-        $post->status = 'draft';
+
+        $post->status = $data['status'];
+        $post->published_at = $data['published_at'];
 
         return $post->save();
     }

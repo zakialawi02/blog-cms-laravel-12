@@ -91,6 +91,11 @@
 
             <span class="hidden h-6 w-px bg-white/15 sm:block" aria-hidden="true"></span>
 
+            @php($canPublish = in_array(Auth::user()->role, ['superadmin', 'admin'], true))
+            <button class="bulk-action-btn inline-flex items-center gap-1.5 disabled:cursor-wait disabled:opacity-50 whitespace-nowrap rounded-lg px-3 py-1.5 font-medium text-emerald-300 transition hover:bg-emerald-500/15 hover:text-emerald-200 focus-visible:outline-2 focus-visible:outline-emerald-300" data-action="publish" data-mode="active" type="button">
+                <i class="{{ $canPublish ? 'ri-send-plane-line' : 'ri-user-shared-line' }} text-base"></i>
+                <span>{{ $canPublish ? 'Publish' : 'Submit for review' }}</span>
+            </button>
             <button class="bulk-action-btn inline-flex items-center gap-1.5 disabled:cursor-wait disabled:opacity-50 whitespace-nowrap rounded-lg px-3 py-1.5 font-medium transition hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-back-light" data-action="draft" data-mode="active" type="button">
                 <i class="ri-draft-line text-base"></i>
                 <span>Set to draft</span>
@@ -326,10 +331,16 @@
                 // Selection only covers the rows on screen, so reset it on every redraw
                 table.on('draw', refreshBulkActions);
 
+                const positiveConfirmClass = "text-sm px-4 py-2 text-white bg-green-600 rounded-lg hover:bg-green-700 focus:outline-none focus:ring-4 focus:ring-green-300 dark:focus:ring-green-800";
                 const bulkConfirm = {
+                    'publish': @if ($canPublish)
+                        { message: 'Publish the selected post(s)? Posts without a publish date get today\'s date; existing dates are kept.', confirmText: 'Yes, publish', confirmClass: positiveConfirmClass },
+                    @else
+                        { message: 'Submit the selected post(s) for review?', confirmText: 'Yes, submit', confirmClass: positiveConfirmClass },
+                    @endif
                     'draft': { message: 'Set the selected post(s) to draft?', confirmText: 'Yes, set to draft' },
                     'delete': { message: 'Move the selected post(s) to trash?', confirmText: 'Yes, move to trash' },
-                    'restore': { message: 'Restore the selected post(s)?', confirmText: 'Yes, restore' },
+                    'restore': { message: 'Restore the selected post(s)?', confirmText: 'Yes, restore', confirmClass: positiveConfirmClass },
                     'force-delete': { message: 'Permanently delete the selected post(s)? This cannot be undone.', confirmText: 'Yes, delete permanently' },
                 };
 
@@ -342,6 +353,7 @@
                     ZkPopAlert.show({
                         message: `${bulkConfirm[action].message} (${ids.length} post)`,
                         confirmText: bulkConfirm[action].confirmText,
+                        confirmClass: bulkConfirm[action].confirmClass,
                         cancelText: "No, cancel",
                         onConfirm: () => {
                             $('.bulk-action-btn').prop('disabled', true);
