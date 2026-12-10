@@ -531,6 +531,102 @@ class PostController extends Controller
     }
 
     /**
+     * Apply one action to several posts selected in the dashboard table.
+     *
+     * Each post goes through the same permission check as its single-post
+     * counterpart: delete and permanent delete need owner or superadmin,
+     * draft and restore also allow admin. Posts the user may not touch are
+     * skipped and counted in the response.
+     *
+     * @param  \Illuminate\Http\Request  $request
+     * @return \Illuminate\Http\JsonResponse
+     */
+    public function bulkAction(Request $request, DeletePostPermanently $deletePost): JsonResponse
+    {
+        $validated = $request->validate([
+            'action' => ['required', 'string', 'in:delete,draft,restore,force-delete'],
+            'ids' => ['required', 'array', 'min:1', 'max:500'],
+            'ids.*' => ['integer', 'distinct'],
+        ]);
+
+        $action = $validated['action'];
+        $user = Auth::user();
+
+        $query = in_array($action, ['restore', 'force-delete'], true)
+            ? Article::onlyTrashed()
+            : Article::query();
+        $posts = $query->whereIn('id', $validated['ids'])->get();
+
+        $processed = 0;
+        $skipped = count($validated['ids']) - $posts->count();
+
+        try {
+            foreach ($posts as $post) {
+                $allowed = in_array($action, ['delete', 'force-delete'], true)
+                    ? $post->isOwnedOrSuperadmin($user)
+                    : $post->isOwnedOrSuperadminOrAdmin($user);
+
+                if (! $allowed) {
+                    $skipped++;
+                    continue;
+                }
+
+                $done = match ($action) {
+                    'delete' => $post->delete(),
+                    'restore' => $post->restore(),
+                    'force-delete' => $deletePost->execute($post),
+                    'draft' => $this->markAsDraft($post),
+                };
+
+                $done ? $processed++ : $skipped++;
+            }
+        } catch (QueryException $e) {
+            Log::error("Database error during bulk post action '{$action}': " . $e->getMessage());
+            return response()->json([
+                'success' => false,
+                'message' => "Bulk action stopped after {$processed} post(s). Database error.",
+            ], Response::HTTP_INTERNAL_SERVER_ERROR);
+        }
+
+        $labels = [
+            'delete' => 'moved to trash',
+            'draft' => 'set to draft',
+            'restore' => 'restored',
+            'force-delete' => 'permanently deleted',
+        ];
+
+        $message = "{$processed} post(s) {$labels[$action]}.";
+        if ($skipped > 0) {
+            $message .= " {$skipped} skipped (not found or no permission).";
+        }
+
+        return response()->json([
+            'success' => $processed > 0,
+            'message' => $message,
+            'processed' => $processed,
+            'skipped' => $skipped,
+        ], $processed > 0 ? Response::HTTP_OK : Response::HTTP_FORBIDDEN);
+    }
+
+    /**
+     * Set a post back to draft, keeping published_at of a published post
+     * the same way ArticleService::resolvePublishingData does.
+     */
+    private function markAsDraft(Article $post): bool
+    {
+        if ($post->status === 'draft') {
+            return true;
+        }
+
+        if ($post->status !== 'published') {
+            $post->published_at = null;
+        }
+        $post->status = 'draft';
+
+        return $post->save();
+    }
+
+    /**
      * Generate a slug from a given string.
      *
      * @param  \Illuminate\Http\Request  $request
