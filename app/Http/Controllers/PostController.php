@@ -325,8 +325,28 @@ class PostController extends Controller
      */
     public function approve(Article $post, Request $request)
     {
-        $post->status = $request->input('status') ?? 'published';
-        $post->published_at = now();
+        // Approving is the review step for writers' pending posts: only
+        // superadmin and admin may publish or change status here.
+        if (! in_array(Auth::user()->role, ['superadmin', 'admin'], true)) {
+            abort(403, 'You do not have permission to approve this post.');
+        }
+
+        $validated = $request->validate([
+            'status' => ['nullable', 'string', 'in:published,draft,pending'],
+        ]);
+
+        $status = $validated['status'] ?? 'published';
+
+        if ($status === 'published') {
+            // Keep the original publish date if the post already has one.
+            $post->published_at = $post->published_at ?? now();
+        } elseif ($status === 'pending' || $post->status !== 'published') {
+            // Mirrors ArticleService::resolvePublishingData: only a published
+            // post moved back to draft keeps its published_at.
+            $post->published_at = null;
+        }
+
+        $post->status = $status;
         $post->save();
 
         return redirect()->route('admin.posts.index')->with('success', 'Post updated successfully.');
